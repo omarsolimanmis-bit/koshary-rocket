@@ -309,8 +309,11 @@ def tornado_data(payoff: pd.DataFrame, priors: pd.Series, pct: float = 0.20) -> 
             low = P.copy()
             high.loc[alt, state] = float(P.loc[alt, state]) * (1.0 + pct)
             low.loc[alt, state] = float(P.loc[alt, state]) * (1.0 - pct)
-            emv_high = float(high.loc[alt].mul(p).sum())
-            emv_low = float(low.loc[alt].mul(p).sum())
+            emv_hi = float(high.loc[alt].mul(p).sum())
+            emv_lo = float(low.loc[alt].mul(p).sum())
+            # A swing is a distance, so it can never be negative. When the cell itself is a
+            # loss (negative payoff), +20% makes the night worse, so the two EMVs swap places.
+            emv_high, emv_low = max(emv_hi, emv_lo), min(emv_hi, emv_lo)
             rows.append(
                 {
                     "Cell": f"{alt} — {state}",
@@ -328,7 +331,10 @@ def tornado_data(payoff: pd.DataFrame, priors: pd.Series, pct: float = 0.20) -> 
 
 # Numbers story — Win-night base case, so the doctor can audit one row by hand.
 # Formula for every cell: Net = Customers x Avg bill x Gross margin (40%) - Fixed cost - Waste.
-# Draw crowd ≈ 60% of Win crowd, Lose crowd ≈ 13-20% of Win crowd, plus waste on unsold food.
+# There is NO single uniform rule: fan zones collapse on Draw/Lose (44-56% / 15-20%
+# of Win crowd), Maadi regulars stay (89% / 78%), Delivery rises on a Loss (133%).
+# Waste is 0 for Win/Draw; for a Lose night at the two big locations it is the
+# prepared food written off (Stadium 28k, Downtown 57k). See NUMBERS_STORY.md.
 NUMBERS_STORY = pd.DataFrame(
     [
         {"Alternative": "Park near Cairo Stadium", "Customers (Win)": 2400, "Avg bill (EGP)": 120, "Revenue (k EGP)": 288.0, "Gross profit 40% (k)": 115.2, "Fixed cost (k)": 25.0, "Net payoff — Win (k)": 90.0},
@@ -337,6 +343,67 @@ NUMBERS_STORY = pd.DataFrame(
         {"Alternative": "Delivery apps only", "Orders (Win)": 750, "Avg bill (EGP)": 150, "Revenue (k EGP)": 112.5, "Gross profit 40% (k)": 45.0, "Fixed cost (k)": 5.0, "Net payoff — Win (k)": 40.0},
     ]
 )
+
+# Full 12-cell reconciliation: implied Customers + stated Waste reproduces
+# every payoff in the table (within rounding). Stadium Win is 90.2k before rounding.
+IMPLIED_DEMAND = pd.DataFrame(
+    [
+        {"Alternative": "Park near Cairo Stadium", "State": "Egypt Wins", "Customers": 2400, "% of Win": 100, "Avg bill (EGP)": 120, "Gross profit 40% (k)": 115.2, "Fixed cost (k)": 25.0, "Waste (k)": 0.0, "Net payoff (k)": 90.0},
+        {"Alternative": "Park near Cairo Stadium", "State": "Draw", "Customers": 1354, "% of Win": 56, "Avg bill (EGP)": 120, "Gross profit 40% (k)": 65.0, "Fixed cost (k)": 25.0, "Waste (k)": 0.0, "Net payoff (k)": 40.0},
+        {"Alternative": "Park near Cairo Stadium", "State": "Egypt Loses", "Customers": 480, "% of Win": 20, "Avg bill (EGP)": 120, "Gross profit 40% (k)": 23.0, "Fixed cost (k)": 25.0, "Waste (k)": 28.0, "Net payoff (k)": -30.0},
+        {"Alternative": "Downtown Fan Zone (Tahrir)", "State": "Egypt Wins", "Customers": 3750, "% of Win": 100, "Avg bill (EGP)": 120, "Gross profit 40% (k)": 180.0, "Fixed cost (k)": 30.0, "Waste (k)": 0.0, "Net payoff (k)": 150.0},
+        {"Alternative": "Downtown Fan Zone (Tahrir)", "State": "Draw", "Customers": 1667, "% of Win": 44, "Avg bill (EGP)": 120, "Gross profit 40% (k)": 80.0, "Fixed cost (k)": 30.0, "Waste (k)": 0.0, "Net payoff (k)": 50.0},
+        {"Alternative": "Downtown Fan Zone (Tahrir)", "State": "Egypt Loses", "Customers": 563, "% of Win": 15, "Avg bill (EGP)": 120, "Gross profit 40% (k)": 27.0, "Fixed cost (k)": 30.0, "Waste (k)": 57.0, "Net payoff (k)": -60.0},
+        {"Alternative": "Regular spot in Maadi", "State": "Egypt Wins", "Customers": 1125, "% of Win": 100, "Avg bill (EGP)": 100, "Gross profit 40% (k)": 45.0, "Fixed cost (k)": 10.0, "Waste (k)": 0.0, "Net payoff (k)": 35.0},
+        {"Alternative": "Regular spot in Maadi", "State": "Draw", "Customers": 1000, "% of Win": 89, "Avg bill (EGP)": 100, "Gross profit 40% (k)": 40.0, "Fixed cost (k)": 10.0, "Waste (k)": 0.0, "Net payoff (k)": 30.0},
+        {"Alternative": "Regular spot in Maadi", "State": "Egypt Loses", "Customers": 875, "% of Win": 78, "Avg bill (EGP)": 100, "Gross profit 40% (k)": 35.0, "Fixed cost (k)": 10.0, "Waste (k)": 0.0, "Net payoff (k)": 25.0},
+        {"Alternative": "Delivery apps only", "State": "Egypt Wins", "Customers": 750, "% of Win": 100, "Avg bill (EGP)": 150, "Gross profit 40% (k)": 45.0, "Fixed cost (k)": 5.0, "Waste (k)": 0.0, "Net payoff (k)": 40.0},
+        {"Alternative": "Delivery apps only", "State": "Draw", "Customers": 667, "% of Win": 89, "Avg bill (EGP)": 150, "Gross profit 40% (k)": 40.0, "Fixed cost (k)": 5.0, "Waste (k)": 0.0, "Net payoff (k)": 35.0},
+        {"Alternative": "Delivery apps only", "State": "Egypt Loses", "Customers": 1000, "% of Win": 133, "Avg bill (EGP)": 150, "Gross profit 40% (k)": 60.0, "Fixed cost (k)": 5.0, "Waste (k)": 0.0, "Net payoff (k)": 55.0},
+    ]
+)
+
+
+def emv_flip_threshold(payoff: pd.DataFrame, priors: pd.Series) -> dict:
+    """How much must the EMV winner's best cell fall to lose the lead?
+
+    Takes the Tornado top cell (the EMV winner's highest-probability cell
+    in practice: Downtown — Egypt Wins) and asks: by what % must that one
+    payoff fall for the runner-up's EMV to overtake it, everything else fixed?
+    At the defaults: Downtown EMV 67.5, runner-up Stadium 45.0, gap 22.5,
+    P(Win) 0.45, so the payoff must fall by 22.5 / 0.45 = 50k, from 150 to 100,
+    i.e. -33.3%. Returns {} if there is no clear winner / runner-up.
+    """
+    P = payoff.astype(float)
+    p = priors.reindex(P.columns).astype(float)
+    emv = P.mul(p, axis=1).sum(axis=1).sort_values(ascending=False)
+    if len(emv) < 2:
+        return {}
+    winner, runner_up = str(emv.index[0]), str(emv.index[1])
+    gap = float(emv.iloc[0] - emv.iloc[1])
+    if gap <= 0:
+        return {}
+    # The winner's cell with the largest probability-weighted contribution.
+    contrib = P.loc[winner] * p
+    state = str(contrib.idxmax())
+    prob = float(p[state])
+    value = float(P.loc[winner, state])
+    if prob <= 0 or value == 0:
+        return {}
+    delta = gap / prob
+    return {
+        "winner": winner,
+        "runner_up": runner_up,
+        "gap": gap,
+        "cell": f"{winner} — {state}",
+        "state": state,
+        "payoff": value,
+        "prob": prob,
+        "delta": delta,
+        "new_payoff": value - delta,
+        "pct_change": -delta / abs(value) * 100.0,
+    }
+
 
 
 def _q(text: str) -> str:

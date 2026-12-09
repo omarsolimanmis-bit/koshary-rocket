@@ -3,10 +3,12 @@ import streamlit as st
 
 from decision_logic import (
     DEFAULT_FIXED_COST,
+    IMPLIED_DEMAND,
     NUMBERS_STORY,
     check_poll_reliability,
     decision_analysis,
     decision_tree,
+    emv_flip_threshold,
     filter_by_max_loss,
     hurwicz,
     normalize_priors,
@@ -114,6 +116,11 @@ with tab_a:
             "is somewhere in the middle. Where should the truck go tonight, and is it worth "
             "paying for a **fan-pulse poll** (social-media sentiment report) before deciding?"
         )
+        st.write(
+            "**Why it matters:** one night at the wrong spot can turn a 90k win night into a 60k "
+            "loss, so the gap between the best and the worst location is about 150k EGP on a "
+            "single decision."
+        )
     with c2:
         st.markdown(
             '<div class="callout"><b>Decision at a glance</b><br>'
@@ -137,6 +144,35 @@ with tab_a:
             }
         )
     )
+    st.subheader("Decision criteria")
+    st.write(
+        "One primary criterion and three guardrails. Every number the app computes maps to one of them."
+    )
+    st.table(
+        pd.DataFrame(
+            {
+                "Criterion": [
+                    "Expected net profit",
+                    "Maximum acceptable loss",
+                    "Value of information",
+                    "Feasibility tonight",
+                ],
+                "What it measures": [
+                    "Average profit across the three match results, weighted by their probabilities.",
+                    "The worst night the owner can survive without damaging the business.",
+                    "How much a better forecast (the fan-pulse poll) is worth before paying for it.",
+                    "Whether the spot can actually be staffed and permitted for one night.",
+                ],
+                "Where the app applies it": [
+                    "EMV, Maximax and the ranking in Tab D.",
+                    "Hurwicz and the loss-limit filter in Tab C.",
+                    "EVPI in Tab C and EVSI for the poll in Tab C.",
+                    "Fixed cost and permit assumptions in Tab B.",
+                ],
+            }
+        )
+    )
+
     st.subheader("States of nature")
     st.write("Egypt Wins, Draw, Egypt Loses. Payoffs are **net profit for the night** in " + UNIT + ".")
     st.subheader("Why these two techniques?")
@@ -148,17 +184,26 @@ with tab_a:
     )
     st.subheader("Where did the numbers come from? (one paragraph)")
     st.write(
-        "These are **planning estimates, not real sales data** — that is allowed by the brief, "
-        "and the method is what matters. We started from footfall, not from profit: "
+        "These are **planning estimates, not real sales data** — no real sales "
+        "data was available, and the brief allows numbers from a course-style "
+        "problem. We started from footfall, not from profit: "
         "**Net payoff = Customers × Avg bill × Gross margin (40%) − Fixed cost − Waste.** "
         "For a Win night at the Stadium we assumed 2,400 customers (about 3% of a 75,000-capacity "
-        "stadium crowd) × 120 EGP × 40% − 25k fixed cost ≈ 90k. A Draw is about 60% of the Win crowd, "
-        "a Loss about 13–20% plus wasted prepared food. The same formula, with each location's own "
-        "footfall, bill and fixed cost, gives every other cell. Every input can be changed in Tab B."
+        "stadium crowd) × 120 EGP × 40% − 25k fixed cost ≈ 90k. There is no single uniform "
+        "rule for the other states: fan zones collapse on a Draw/Lose, Maadi regulars stay, "
+        "and Delivery rises when Egypt loses — see the full 12-cell table below. "
+        "Every input can be changed in Tab B."
     )
     with st.expander("Show the Win-night build-up table"):
         st.dataframe(NUMBERS_STORY, width="stretch")
         st.caption("Win-night figures are rounded to the nearest thousand; the Stadium row is 90.2k before rounding, shown as 90k in the payoff table.")
+    with st.expander("Show the full 12-cell reconciliation — every payoff, by hand"):
+        st.dataframe(IMPLIED_DEMAND, width="stretch")
+        st.caption(
+            "Implied customers + stated Waste reproduce every payoff. "
+            "Draw: Stadium 56%, Downtown 44%, Maadi 89%, Delivery 89% of Win. "
+            "Lose: Stadium 20% + 28k waste, Downtown 15% + 57k waste, Maadi 78%, Delivery 133% (1,000 orders)."
+        )
 
 # ---------------------------------------------------------------------------
 # B. Data Input — never blocks the app
@@ -166,6 +211,32 @@ with tab_a:
 with tab_b:
     st.header("B. Data Input")
     st.write("Edit anything below; every result updates automatically. You can add or remove alternatives.")
+
+    st.subheader("The seven data inputs the brief asks for")
+    st.table(
+        pd.DataFrame(
+            {
+                "Input": [
+                    "Cost",
+                    "Expected profit",
+                    "Probabilities",
+                    "Risk",
+                    "Quality",
+                    "Time",
+                    "Criteria weights",
+                ],
+                "How this project uses it": [
+                    "Fixed cost per location (permit, fuel, staff), editable below and shown in the revenue - cost breakdown.",
+                    "Net payoff per alternative per match result: the payoff table below.",
+                    "P(Egypt wins / draw / loses): the sliders below, normalised if they do not sum to 1.",
+                    "Risk attitude: Hurwicz alpha and the maximum acceptable loss in Tab C.",
+                    "Not used as a scoring criterion: the menu and the product are identical at every spot, so quality does not change the ranking.",
+                    "Not a decision variable: the choice is for one night only, so time is the same for all four alternatives.",
+                    "Not used: the decision has a single objective (profit), so there are no weights to assign. Weights belong to AHP, which is not one of our two techniques.",
+                ],
+            }
+        )
+    )
 
     st.subheader(f"Payoff table ({UNIT} profit)")
     edited = st.data_editor(
@@ -247,6 +318,7 @@ if has_enough:
     sens_win = sensitivity_win_prob(payoff, priors, likelihood, survey_cost)
     sens_cost = sensitivity_poll_cost(payoff, priors, likelihood, 20.0)
     tornado = tornado_data(payoff, priors, 0.20)
+    flip = emv_flip_threshold(payoff, priors)
 else:
     st.error("Please keep at least 2 alternatives in Tab B — add a row to see the results.")
     st.stop()
@@ -284,8 +356,10 @@ with tab_c:
     st.subheader("Risk attitude: Hurwicz + maximum acceptable loss")
     st.write(
         "EMV hides risk attitude. Hurwicz makes it explicit — and the loss filter applies "
-        "Risk as a hard constraint, so the brief's Risk / Criteria Weights items are covered "
-        "without adding AHP."
+        "Risk as a hard constraint. Criteria Weights are **not** covered here: they belong "
+        "to multi-criteria methods (AHP / TOPSIS), which were not chosen, because this "
+        "decision has a single objective (expected net profit). The filter below also "
+        "applies to the recommendation in Tab D — a removed alternative cannot win there."
     )
     h1, h2 = st.columns(2)
     alpha = h1.slider("Hurwicz α — optimism (0 = pessimist, 1 = optimist)", 0.0, 1.0, 0.5, 0.05, key="alpha")
@@ -355,15 +429,33 @@ with tab_c:
 with tab_d:
     st.header("D. Results & Recommendation")
 
+    # --- The loss limit actually applies here (it used to be cosmetic) ---
+    # Tab C removes alternatives, Tab D must not recommend them back.
+    da_rec, dt_rec = da, dt
+    summary_rec = summary
+    if dropped:
+        kept = [a for a in payoff.index if a not in dropped]
+        if len(kept) >= 1:
+            payoff_kept = payoff.loc[kept]
+            da_rec = decision_analysis(payoff_kept, priors)
+            dt_rec = decision_tree(payoff_kept, priors, likelihood, survey_cost)
+            summary_rec = da_rec["summary"]
+            st.warning(
+                f"Under your loss limit of −{max_loss:.0f}k, **{', '.join(dropped)}** is removed, "
+                "so the ranking and recommendation below use only the kept alternatives. "
+                "The full ranking (all 4) is still in Tab C. "
+                "Sensitivity and Tornado below are shown on the full set, so you can see what was removed."
+            )
+
     st.subheader("Ranking of alternatives (by EMV)")
-    ranking = summary.sort_values("EMV", ascending=False).reset_index()
+    ranking = summary_rec.sort_values("EMV", ascending=False).reset_index()
     ranking.index = ranking.index + 1
-    st.dataframe(ranking.style.format({c: "{:.1f}" for c in summary.columns}), width="stretch")
+    st.dataframe(ranking.style.format({c: "{:.1f}" for c in summary_rec.columns}), width="stretch")
 
     st.subheader("What each criterion recommends")
     st.table(
         pd.DataFrame(
-            {"Criterion": list(da["best"].keys()), "Recommended alternative": list(da["best"].values())}
+            {"Criterion": list(da_rec["best"].keys()), "Recommended alternative": list(da_rec["best"].values())}
         )
     )
 
@@ -379,35 +471,35 @@ with tab_d:
     )
 
     st.subheader("Recommended decision")
-    if dt["buy_survey"]:
+    if dt_rec["buy_survey"]:
         plan = " and ".join(
-            f"if the poll is **{s}**, go to **{a}**" for s, a in dt["best_after"].items()
+            f"if the poll is **{s}**, go to **{a}**" for s, a in dt_rec["best_after"].items()
         )
         st.markdown(
-            f'<div class="good"><b>✅ Buy the fan-pulse poll</b> (cost {dt["survey_cost"]:.1f}), then: {plan}. '
-            f"Expected profit: <b>{dt['ev_survey_net']:.1f} {UNIT}</b>.</div>",
+            f'<div class="good"><b>✅ Buy the fan-pulse poll</b> (cost {dt_rec["survey_cost"]:.1f}), then: {plan}. '
+            f"Expected profit: <b>{dt_rec['ev_survey_net']:.1f} {UNIT}</b>.</div>",
             unsafe_allow_html=True,
         )
         st.write(
-            f"The poll is worth buying because its EVSI ({dt['evsi']:.1f}) is greater than its cost "
-            f"({dt['survey_cost']:.1f}). Without the poll, the best choice would be "
-            f"**{dt['best_no_survey']}** with EMV {dt['ev_no_survey']:.1f}."
+            f"The poll is worth buying because its EVSI ({dt_rec['evsi']:.1f}) is greater than its cost "
+            f"({dt_rec['survey_cost']:.1f}). Without the poll, the best choice would be "
+            f"**{dt_rec['best_no_survey']}** with EMV {dt_rec['ev_no_survey']:.1f}."
         )
     else:
         st.markdown(
-            f'<div class="good"><b>✅ Skip the poll</b> and go to <b>{dt["best_no_survey"]}</b>. '
-            f"Expected profit: <b>{dt['ev_no_survey']:.1f} {UNIT}</b>.</div>",
+            f'<div class="good"><b>✅ Skip the poll</b> and go to <b>{dt_rec["best_no_survey"]}</b>. '
+            f"Expected profit: <b>{dt_rec['ev_no_survey']:.1f} {UNIT}</b>.</div>",
             unsafe_allow_html=True,
         )
         st.write(
-            f"The poll's EVSI ({dt['evsi']:.1f}) does not cover its cost ({dt['survey_cost']:.1f}), "
-            f"so buying it would lower the expected profit to {dt['ev_survey_net']:.1f}."
+            f"The poll's EVSI ({dt_rec['evsi']:.1f}) does not cover its cost ({dt_rec['survey_cost']:.1f}), "
+            f"so buying it would lower the expected profit to {dt_rec['ev_survey_net']:.1f}."
         )
 
     st.info(
-        f"Risk note: the EMV winner is **{da['best']['EMV']}**, the safest choice (Maximin) is "
-        f"**{da['best']['Maximin']}**, and the one that minimizes regret is "
-        f"**{da['best']['Minimax Regret']}**. An owner who cannot afford a bad night may prefer the safer one."
+        f"Risk note: the EMV winner is **{da_rec['best']['EMV']}**, the safest choice (Maximin) is "
+        f"**{da_rec['best']['Maximin']}**, and the one that minimizes regret is "
+        f"**{da_rec['best']['Minimax Regret']}**. An owner who cannot afford a bad night may prefer the safer one."
     )
 
     # --- NEW: Sensitivity analysis — the part that impresses a doctor ---
@@ -463,6 +555,15 @@ with tab_d:
         f"{tornado.iloc[0]['EMV low']:.1f} to {tornado.iloc[0]['EMV high']:.1f} "
         f"(swing {tornado.iloc[0]['Swing']:.1f}k). That is the estimate to double-check first."
     )
+    if flip:
+        st.info(
+            f"**How much must change to flip the winner?** "
+            f"{flip['cell']} would have to fall by **{abs(flip['pct_change']):.1f}%** "
+            f"(from {flip['payoff']:.0f}k to {flip['new_payoff']:.0f}k) for "
+            f"**{flip['runner_up']}** (EMV {flip['gap']:.1f}k behind) to overtake "
+            f"**{flip['winner']}**. A ±20% Tornado move is not enough to flip it — "
+            "the lead is wider than the Tornado range."
+        )
     tornado_chart = tornado.set_index("Cell")[["Swing"]].sort_values("Swing")
     try:
         st.bar_chart(tornado_chart, x="Swing", y="Cell", horizontal=True)
